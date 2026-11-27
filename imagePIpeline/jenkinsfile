@@ -55,17 +55,19 @@ pipeline {
                     script {
                         echo "Connecting to AWS in ${params.AWS_REGION}..."
 
-                        env.AWS_ACCOUNT_ID = sh(
+                        def accountId = sh(
                             script: 'aws sts get-caller-identity --region "$AWS_DEFAULT_REGION" --query Account --output text',
                             returnStdout: true
                         ).trim()
 
-                        if (!(env.AWS_ACCOUNT_ID ==~ /\d{12}/)) {
-                            error('AWS did not return a valid 12-digit account ID.')
+                        echo "STS account ID response: ${accountId ?: '<empty>'}"
+                        if (!(accountId ==~ /\d{12}/)) {
+                            error('AWS caller identity did not return a 12-digit account ID. Verify that awsiamharish is an AWS access-key credential and that the keys are valid.')
                         }
 
+                        env.AWS_ACCOUNT_ID = accountId
                         env.ECR_REGISTRY =
-                            "${env.AWS_ACCOUNT_ID}.dkr.ecr.${params.AWS_REGION}.amazonaws.com"
+                            "${accountId}.dkr.ecr.${params.AWS_REGION}.amazonaws.com"
 
                         echo "Connected to AWS account ${env.AWS_ACCOUNT_ID}"
                         echo "ECR registry: ${env.ECR_REGISTRY}"
