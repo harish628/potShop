@@ -21,10 +21,6 @@ pipeline {
 
     environment {
         AWS_DEFAULT_REGION = "${params.AWS_REGION}"
-        AWS_ACCOUNT_ID = ''
-        ECR_REGISTRY = ''
-        IMAGE_TAG = ''
-        COMPONENT_LIST = ''
     }
 
     stages {
