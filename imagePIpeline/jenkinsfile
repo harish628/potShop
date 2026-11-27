@@ -133,12 +133,12 @@ pipeline {
             steps {
                 script {
                     def contexts = [
-                        user: 'potShop/shopstack/services/user',
-                        product: 'potShop/shopstack/services/product',
-                        order: 'potShop/shopstack/services/order',
-                        gateway: 'potShop/shopstack/services/gateway',
-                        frontend: 'potShop/shopstack/frontend',
-                        mysql: 'potShop/shopstack/db'
+                        user: 'shopstack/services/user',
+                        product: 'shopstack/services/product',
+                        order: 'shopstack/services/order',
+                        gateway: 'shopstack/services/gateway',
+                        frontend: 'shopstack/frontend',
+                        mysql: 'shopstack/db'
                     ]
 
                     env.COMPONENT_LIST.split(',').each { component ->
