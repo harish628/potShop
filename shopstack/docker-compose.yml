@@ -1,0 +1,62 @@
+x-env: &env
+  SECRET_KEY: dev-secret-change-me
+  ADMIN_KEY: dev-admin-key
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_USER: shop
+      MYSQL_PASSWORD: shop
+    volumes:
+      - mysqldata:/var/lib/mysql
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      retries: 20
+      start_period: 20s
+
+  user:
+    build: ./services/user
+    restart: unless-stopped
+    depends_on: {mysql: {condition: service_healthy}}
+    environment: {<<: *env, DATABASE_URL: "mysql+pymysql://shop:shop@mysql:3306/users"}
+
+  product:
+    build: ./services/product
+    restart: unless-stopped
+    depends_on: {mysql: {condition: service_healthy}}
+    environment: {<<: *env, DATABASE_URL: "mysql+pymysql://shop:shop@mysql:3306/products"}
+
+  order:
+    build: ./services/order
+    restart: unless-stopped
+    depends_on: {mysql: {condition: service_healthy}}
+    environment: {<<: *env, DATABASE_URL: "mysql+pymysql://shop:shop@mysql:3306/orders", PRODUCT_URL: "http://product:8000"}
+
+  gateway:
+    build: ./services/gateway
+    restart: unless-stopped
+    depends_on: [user, product, order]
+    ports: ["8000:8000"]
+
+  frontend:
+    build: ./frontend
+    depends_on: [gateway]
+    ports: ["8080:80"]
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    volumes: ["./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    ports: ["3000:3000"]
+    volumes: ["./monitoring/grafana-datasource.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro"]
+    depends_on: [prometheus]
+
+volumes:
+  mysqldata:
