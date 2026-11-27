@@ -4,7 +4,7 @@ x-env: &env
 
 services:
   mysql:
-    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/mysql:${IMAGE_TAG:-latest}
+    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/mysql:${IMAGE_TAG:-dev}
     build: ./db
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
@@ -19,35 +19,35 @@ services:
       start_period: 20s
 
   user:
-    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/user:${IMAGE_TAG:-latest}
+    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/user:${IMAGE_TAG:-dev}
     build: ./services/user
     restart: unless-stopped
     depends_on: {mysql: {condition: service_healthy}}
     environment: {<<: *env, DATABASE_URL: "mysql+pymysql://shop:${MYSQL_PASSWORD:-shop}@mysql:3306/users"}
 
   product:
-    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/product:${IMAGE_TAG:-latest}
+    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/product:${IMAGE_TAG:-dev}
     build: ./services/product
     restart: unless-stopped
     depends_on: {mysql: {condition: service_healthy}}
     environment: {<<: *env, DATABASE_URL: "mysql+pymysql://shop:${MYSQL_PASSWORD:-shop}@mysql:3306/products"}
 
   order:
-    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/order:${IMAGE_TAG:-latest}
+    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/order:${IMAGE_TAG:-dev}
     build: ./services/order
     restart: unless-stopped
     depends_on: {mysql: {condition: service_healthy}}
     environment: {<<: *env, DATABASE_URL: "mysql+pymysql://shop:${MYSQL_PASSWORD:-shop}@mysql:3306/orders", PRODUCT_URL: "http://product:8000"}
 
   gateway:
-    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/gateway:${IMAGE_TAG:-latest}
+    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/gateway:${IMAGE_TAG:-dev}
     build: ./services/gateway
     restart: unless-stopped
     depends_on: [user, product, order]
     ports: ["8000:8000"]
 
   frontend:
-    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/frontend:${IMAGE_TAG:-latest}
+    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/frontend:${IMAGE_TAG:-dev}
     build: ./frontend
     depends_on: [gateway]
     ports: ["8080:80"]

@@ -35,7 +35,7 @@ pipeline {
                     }
 
                     env.COMPONENT_LIST = 'user,product,order,gateway,frontend,mysql'
-                    env.IMAGE_TAG = "${env.BUILD_NUMBER}-${(env.GIT_COMMIT ?: 'manual').take(8)}"
+                    env.IMAGE_TAG = env.BUILD_NUMBER
 
                     echo "Region: ${params.AWS_REGION}"
                     echo "Components: ${env.COMPONENT_LIST}"
@@ -169,13 +169,10 @@ pipeline {
                         def repository =
                             "${env.ECR_REGISTRY}/${params.REPOSITORY_NAME}/${component}"
                         def versionedImage = "${repository}:${env.IMAGE_TAG}"
-                        def releaseImage = "${repository}:latest"
 
-                        sh "docker tag '${versionedImage}' '${releaseImage}'"
                         sh "docker push '${versionedImage}'"
-                        sh "docker push '${releaseImage}'"
 
-                        echo "Pushed ${versionedImage} and ${releaseImage}"
+                        echo "Pushed ${versionedImage}"
                     }
                 }
             }
@@ -195,7 +192,7 @@ pipeline {
                     env.COMPONENT_LIST.split(',').each { component ->
                         def repository =
                             "${env.ECR_REGISTRY}/${params.REPOSITORY_NAME}/${component}"
-                        sh "docker image rm '${repository}:${env.IMAGE_TAG}' '${repository}:latest' >/dev/null 2>&1 || true"
+                        sh "docker image rm '${repository}:${env.IMAGE_TAG}' >/dev/null 2>&1 || true"
                     }
                 }
             }

@@ -17,9 +17,9 @@ docker compose up --build
 This builds the six project-owned images (four APIs, frontend, and MySQL initialization image); Prometheus and Grafana use upstream images. Shop: http://localhost:8080 | Prometheus: :9090 | Grafana: :3000 (admin/admin)
 
 ## Publish images to ECR and run on EC2
-The Jenkins pipeline at `../../imagePIpeline/jenkinsfile` creates one ECR repository per component under `REPOSITORY_NAME` and pushes immutable `BUILD_NUMBER-gitsha` tags plus `latest`. It uses the AWS identity available to the Jenkins agent; attach an IAM role to that agent with STS identity and ECR repository, upload, and push permissions. No AWS access keys or credential ID are pipeline inputs.
+The Jenkins pipeline at `../../imagePIpeline/jenkinsfile` creates one ECR repository per component under `REPOSITORY_NAME` and pushes an immutable tag equal to the Jenkins build number. It uses the AWS identity available to the Jenkins agent; attach an IAM role to that agent with STS identity and ECR repository, upload, and push permissions. No AWS access keys or credential ID are pipeline inputs.
 
-On the EC2 instance, attach an instance role with ECR pull permissions. Create an untracked `.env` in this directory with `ECR_REGISTRY`, `REPOSITORY_NAME`, `IMAGE_TAG`, `SECRET_KEY`, `ADMIN_KEY`, `MYSQL_ROOT_PASSWORD`, and `MYSQL_PASSWORD`. Use the exact build tag printed by Jenkins and strong secrets; URL-encode special characters in `MYSQL_PASSWORD` because it is also used in database URLs. Then authenticate and start the published images:
+On the EC2 instance, attach an instance role with ECR pull permissions. Create an untracked `.env` in this directory with `ECR_REGISTRY`, `REPOSITORY_NAME`, `IMAGE_TAG`, `SECRET_KEY`, `ADMIN_KEY`, `MYSQL_ROOT_PASSWORD`, and `MYSQL_PASSWORD`. Set `IMAGE_TAG` to the Jenkins build number printed in the build log, and use strong secrets; URL-encode special characters in `MYSQL_PASSWORD` because it is also used in database URLs. Then authenticate and start the published images:
 ```bash
 aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin "$ECR_REGISTRY"
 docker compose pull
