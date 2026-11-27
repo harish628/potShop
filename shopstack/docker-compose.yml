@@ -1,17 +1,17 @@
 x-env: &env
-  SECRET_KEY: dev-secret-change-me
-  ADMIN_KEY: dev-admin-key
+  SECRET_KEY: ${SECRET_KEY:-dev-secret-change-me}
+  ADMIN_KEY: ${ADMIN_KEY:-dev-admin-key}
 
 services:
   mysql:
-    image: mysql:8.4
+    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/mysql:${IMAGE_TAG:-latest}
+    build: ./db
     environment:
-      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
       MYSQL_USER: shop
-      MYSQL_PASSWORD: shop
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-shop}
     volumes:
       - mysqldata:/var/lib/mysql
-      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
       interval: 5s
@@ -19,30 +19,35 @@ services:
       start_period: 20s
 
   user:
+    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/user:${IMAGE_TAG:-latest}
     build: ./services/user
     restart: unless-stopped
     depends_on: {mysql: {condition: service_healthy}}
-    environment: {<<: *env, DATABASE_URL: "mysql+pymysql://shop:shop@mysql:3306/users"}
+    environment: {<<: *env, DATABASE_URL: "mysql+pymysql://shop:${MYSQL_PASSWORD:-shop}@mysql:3306/users"}
 
   product:
+    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/product:${IMAGE_TAG:-latest}
     build: ./services/product
     restart: unless-stopped
     depends_on: {mysql: {condition: service_healthy}}
-    environment: {<<: *env, DATABASE_URL: "mysql+pymysql://shop:shop@mysql:3306/products"}
+    environment: {<<: *env, DATABASE_URL: "mysql+pymysql://shop:${MYSQL_PASSWORD:-shop}@mysql:3306/products"}
 
   order:
+    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/order:${IMAGE_TAG:-latest}
     build: ./services/order
     restart: unless-stopped
     depends_on: {mysql: {condition: service_healthy}}
-    environment: {<<: *env, DATABASE_URL: "mysql+pymysql://shop:shop@mysql:3306/orders", PRODUCT_URL: "http://product:8000"}
+    environment: {<<: *env, DATABASE_URL: "mysql+pymysql://shop:${MYSQL_PASSWORD:-shop}@mysql:3306/orders", PRODUCT_URL: "http://product:8000"}
 
   gateway:
+    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/gateway:${IMAGE_TAG:-latest}
     build: ./services/gateway
     restart: unless-stopped
     depends_on: [user, product, order]
     ports: ["8000:8000"]
 
   frontend:
+    image: ${ECR_REGISTRY:-local}/${REPOSITORY_NAME:-potshop}/frontend:${IMAGE_TAG:-latest}
     build: ./frontend
     depends_on: [gateway]
     ports: ["8080:80"]

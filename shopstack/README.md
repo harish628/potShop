@@ -14,7 +14,19 @@ prometheus scrapes /metrics on every service; grafana reads prometheus
 ```bash
 docker compose up --build
 ```
-Shop: http://localhost:8080 | API docs for one service: add `ports` in compose, then /docs | Prometheus: :9090 | Grafana: :3000 (admin/admin)
+This builds the six project-owned images (four APIs, frontend, and MySQL initialization image); Prometheus and Grafana use upstream images. Shop: http://localhost:8080 | Prometheus: :9090 | Grafana: :3000 (admin/admin)
+
+## Publish images to ECR and run on EC2
+The Jenkins pipeline at `../../imagePIpeline/jenkinsfile` creates one ECR repository per component under `REPOSITORY_NAME` and pushes immutable `BUILD_NUMBER-gitsha` tags plus `latest`. It uses the AWS identity available to the Jenkins agent; attach an IAM role to that agent with STS identity and ECR repository, upload, and push permissions. No AWS access keys or credential ID are pipeline inputs.
+
+On the EC2 instance, attach an instance role with ECR pull permissions. Create an untracked `.env` in this directory with `ECR_REGISTRY`, `REPOSITORY_NAME`, `IMAGE_TAG`, `SECRET_KEY`, `ADMIN_KEY`, `MYSQL_ROOT_PASSWORD`, and `MYSQL_PASSWORD`. Use the exact build tag printed by Jenkins and strong secrets; URL-encode special characters in `MYSQL_PASSWORD` because it is also used in database URLs. Then authenticate and start the published images:
+```bash
+aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+docker compose pull
+docker compose up -d --no-build
+docker compose ps
+```
+The EC2 instance needs Docker Compose and outbound access to ECR. Do not put AWS access keys in `.env`; use the instance role.
 
 ## Run tests (per service, no Docker needed; uses SQLite)
 ```bash
@@ -29,12 +41,11 @@ curl -XPOST localhost:8000/api/users/register -H 'content-type: application/json
 
 ## Deploy to Kubernetes (kind/minikube/k3d)
 ```bash
-# 1. push to GitHub so CI publishes images to ghcr.io, then replace YOUR_GITHUB_USER in k8s/*.yaml
-# 2. install an ingress controller (ingress-nginx), then:
-kubectl apply -f k8s/
+# Set AWS_ACCOUNT_ID, AWS_REGION, REPOSITORY_NAME, and IMAGE_TAG in the shell.
+# 1. Render the ECR image references and apply the manifests:
+for file in k8s/*.yaml; do envsubst < "$file" | kubectl apply -f -; done
+# 2. Ensure the cluster nodes can pull from ECR, then install ingress-nginx.
 # 3. open http://shop.localtest.me
-# NOTE: new ghcr.io packages are private. Make them public (GitHub > Packages > Settings)
-#       or create an imagePullSecret, otherwise pods sit in ImagePullBackOff.
 ```
 
 ## DevOps learning path (do these in order)

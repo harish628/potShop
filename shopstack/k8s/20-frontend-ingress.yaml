@@ -9,7 +9,7 @@ spec:
     spec:
       containers:
       - name: frontend
-        image: ghcr.io/YOUR_GITHUB_USER/shopstack-frontend:latest
+        image: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${REPOSITORY_NAME}/frontend:${IMAGE_TAG}
         ports: [{containerPort: 80}]
 ---
 apiVersion: v1

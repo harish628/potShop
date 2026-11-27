@@ -11,7 +11,7 @@ spec:
     spec:
       containers:
       - name: order
-        image: ghcr.io/YOUR_GITHUB_USER/shopstack-order:latest
+        image: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${REPOSITORY_NAME}/order:${IMAGE_TAG}
         ports: [{containerPort: 8000}]
         env:
         - {name: SECRET_KEY, valueFrom: {secretKeyRef: {name: shop-secrets, key: secret-key}}}

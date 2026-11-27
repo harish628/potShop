@@ -1,0 +1,146 @@
+pipeline {
+	agent any
+
+	options {
+		timestamps()
+		disableConcurrentBuilds()
+	}
+
+	parameters {
+		string(name: 'REPOSITORY_NAME', defaultValue: 'potshop', description: 'ECR repository namespace/prefix; one repository is created per component (for example potshop/frontend).')
+		string(name: 'AWS_REGION', defaultValue: 'us-east-1', description: 'AWS region containing the ECR repositories.')
+	}
+
+	environment {
+		AWS_DEFAULT_REGION = "${params.AWS_REGION}"
+		AWS_ACCOUNT_ID = ''
+		ECR_REGISTRY = ''
+		IMAGE_TAG = ''
+	}
+
+	stages {
+		stage('Validate inputs') {
+			steps {
+				script {
+					if (!(params.REPOSITORY_NAME ==~ /[a-z0-9]+([._\/-][a-z0-9]+)*/)) {
+						error('REPOSITORY_NAME must contain only lowercase letters, digits, dots, underscores, hyphens, or path separators.')
+					}
+					if (!(params.AWS_REGION ==~ /[a-z0-9-]+/)) {
+						error('AWS_REGION contains unsupported characters.')
+					}
+						env.COMPONENT_LIST = 'user,product,order,gateway,frontend,mysql'
+					env.IMAGE_TAG = "${env.BUILD_NUMBER}-${(env.GIT_COMMIT ?: 'manual').take(8)}"
+						echo "Components: ${env.COMPONENT_LIST} | immutable image tag: ${env.IMAGE_TAG}"
+				}
+			}
+		}
+
+		stage('AWS caller identity / connectivity') {
+			steps {
+				sh '''#!/bin/sh
+						set -eu
+						echo "Connecting to AWS in ${AWS_DEFAULT_REGION}..."
+						aws sts get-caller-identity --output json
+						AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+						echo "Connected to AWS account ${AWS_ACCOUNT_ID}"
+						echo "AWS_ACCOUNT_ID=${AWS_ACCOUNT_ID}" > .aws-account.env
+					'''
+				script {
+					env.AWS_ACCOUNT_ID = readFile('.aws-account.env').trim().split('=')[1]
+					env.ECR_REGISTRY = "${env.AWS_ACCOUNT_ID}.dkr.ecr.${params.AWS_REGION}.amazonaws.com"
+				}
+			}
+		}
+
+		stage('ECR connectivity and login') {
+			steps {
+				sh '''#!/bin/sh
+						set -eu
+						echo "Checking ECR connectivity at ${ECR_REGISTRY}..."
+						aws ecr describe-registry --region "$AWS_DEFAULT_REGION" >/dev/null
+						aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+						echo "ECR connectivity verified and Docker authenticated."
+					'''
+			}
+		}
+
+		stage('Create ECR repositories if missing') {
+			steps {
+				script {
+					env.COMPONENT_LIST.split(',').each { component ->
+						def repo = "${params.REPOSITORY_NAME}/${component}"
+						sh """#!/bin/sh
+								set -eu
+								if aws ecr describe-repositories --repository-names '${repo}' --region '${params.AWS_REGION}' >/dev/null 2>&1; then
+									echo 'ECR repository ${repo} already exists.'
+								else
+									echo 'Creating ECR repository ${repo}...'
+									aws ecr create-repository --repository-name '${repo}' --image-scanning-configuration scanOnPush=true --region '${params.AWS_REGION}' >/dev/null
+								fi
+							"""
+					}
+				}
+			}
+		}
+
+		stage('Build all project images') {
+			steps {
+				script {
+					env.COMPONENT_LIST.split(',').each { component ->
+						def context = [
+							user: 'potShop/shopstack/services/user',
+							product: 'potShop/shopstack/services/product',
+							order: 'potShop/shopstack/services/order',
+							gateway: 'potShop/shopstack/services/gateway',
+							frontend: 'potShop/shopstack/frontend',
+							mysql: 'potShop/shopstack/db'
+						][component]
+						if (!fileExists("${context}/Dockerfile")) {
+							error("Missing Dockerfile: ${context}/Dockerfile")
+						}
+						def image = "${env.ECR_REGISTRY}/${params.REPOSITORY_NAME}/${component}:${env.IMAGE_TAG}"
+						def revision = env.GIT_COMMIT ?: 'unknown'
+						sh "docker build --pull --label org.opencontainers.image.revision='${revision}' -t '${image}' '${context}'"
+					}
+				}
+			}
+		}
+
+		stage('Tag and push images') {
+			steps {
+				script {
+					env.COMPONENT_LIST.split(',').each { component ->
+						def repository = "${env.ECR_REGISTRY}/${params.REPOSITORY_NAME}/${component}"
+						def versionedImage = "${repository}:${env.IMAGE_TAG}"
+						def releaseImage = "${repository}:latest"
+						sh "docker tag '${versionedImage}' '${releaseImage}'"
+						sh "docker push '${versionedImage}'"
+						sh "docker push '${releaseImage}'"
+						echo "Pushed ${versionedImage} and ${releaseImage}"
+					}
+				}
+			}
+		}
+	}
+
+	post {
+		success {
+			echo "All application and database images were built and pushed with tag ${env.IMAGE_TAG}."
+		}
+		failure {
+			echo 'Image pipeline failed; review the stage logs and AWS/ECR permissions.'
+		}
+		always {
+			script {
+				if (env.ECR_REGISTRY && env.COMPONENT_LIST && env.IMAGE_TAG) {
+					env.COMPONENT_LIST.split(',').each { component ->
+						def repository = "${env.ECR_REGISTRY}/${params.REPOSITORY_NAME}/${component}"
+						sh "docker image rm '${repository}:${env.IMAGE_TAG}' '${repository}:latest' >/dev/null 2>&1 || true"
+					}
+				}
+				sh 'rm -f .aws-account.env'
+			}
+			cleanWs()
+		}
+	}
+}

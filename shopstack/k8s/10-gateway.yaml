@@ -11,7 +11,7 @@ spec:
     spec:
       containers:
       - name: gateway
-        image: ghcr.io/YOUR_GITHUB_USER/shopstack-gateway:latest
+        image: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${REPOSITORY_NAME}/gateway:${IMAGE_TAG}
         ports: [{containerPort: 8000}]
         env: []
         readinessProbe: {httpGet: {path: /health, port: 8000}}
