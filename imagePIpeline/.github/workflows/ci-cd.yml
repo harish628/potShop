@@ -30,7 +30,7 @@ env:
 jobs:
   # ---- Validate inputs, check AWS connectivity, create ECR repos ----
   prepare:
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     steps:
       - name: Validate inputs
         shell: bash
@@ -152,6 +152,6 @@ jobs:
 
   summary:
     needs: build-and-push
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     steps:
       - run: echo "All application and database images were built and pushed with tag ${IMAGE_TAG}."
