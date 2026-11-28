@@ -1,0 +1,119 @@
+version: 0.2
+
+# Equivalent of the Jenkins pipeline: build the 6 potshop images and push them to ECR.
+# CodeBuild project requirements:
+#   - Source: https://github.com/harish628/potShop.git (branch: main)
+#   - Environment: Privileged mode ENABLED (needed for Docker builds)
+#   - Service role: ECR permissions (see bottom of file)
+# Optional overrides: set REPOSITORY_NAME / AWS_REGION as environment variables on the project.
+
+env:
+  shell: bash
+  variables:
+    REPOSITORY_NAME: "potshop"
+    AWS_REGION: "ap-southeast-2"
+    COMPONENT_LIST: "user product order gateway frontend mysql"
+
+phases:
+  install:
+    commands:
+      - echo "Checking tools..."
+      - docker --version
+      - aws --version
+
+  pre_build:
+    commands:
+      # ---- Stage: Validate inputs ----
+      - |
+        if ! [[ "$REPOSITORY_NAME" =~ ^[a-z0-9]+([._/-][a-z0-9]+)*$ ]]; then
+          echo "REPOSITORY_NAME must contain only lowercase letters, digits, dots, underscores, hyphens, or path separators."; exit 1
+        fi
+        if ! [[ "$AWS_REGION" =~ ^[a-z0-9-]+$ ]]; then
+          echo "AWS_REGION contains unsupported characters."; exit 1
+        fi
+      - export AWS_DEFAULT_REGION="$AWS_REGION"
+      - export IMAGE_TAG="$CODEBUILD_BUILD_NUMBER"
+      - echo "Region $AWS_REGION | Components $COMPONENT_LIST | Image tag $IMAGE_TAG"
+
+      # ---- Stage: AWS caller identity / connectivity ----
+      - export AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+      - |
+        if ! [[ "$AWS_ACCOUNT_ID" =~ ^[0-9]{12}$ ]]; then
+          echo "AWS caller identity did not return a 12-digit account ID."; exit 1
+        fi
+      - export ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+      - echo "Connected to AWS account $AWS_ACCOUNT_ID, registry $ECR_REGISTRY"
+
+      # ---- Stage: ECR connectivity and login ----
+      - aws ecr describe-registry --region "$AWS_REGION" > /dev/null
+      - aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+      # ---- Stage: Create ECR repositories if missing ----
+      - |
+        for component in $COMPONENT_LIST; do
+          repo="${REPOSITORY_NAME}/${component}"
+          if aws ecr describe-repositories --repository-names "$repo" --region "$AWS_REGION" > /dev/null 2>&1; then
+            echo "ECR repository $repo already exists."
+          else
+            echo "Creating ECR repository $repo..."
+            aws ecr create-repository --repository-name "$repo" \
+              --image-scanning-configuration scanOnPush=true \
+              --region "$AWS_REGION" > /dev/null
+          fi
+        done
+
+  build:
+    commands:
+      # ---- Stage: Build all project images ----
+      - |
+        for component in $COMPONENT_LIST; do
+          case "$component" in
+            user)     context="shopstack/services/user" ;;
+            product)  context="shopstack/services/product" ;;
+            order)    context="shopstack/services/order" ;;
+            gateway)  context="shopstack/services/gateway" ;;
+            frontend) context="shopstack/frontend" ;;
+            mysql)    context="shopstack/db" ;;
+            *)        echo "Unknown component: $component"; exit 1 ;;
+          esac
+
+          if [ ! -f "$context/Dockerfile" ]; then
+            echo "Missing Dockerfile for $component: $context/Dockerfile"; exit 1
+          fi
+
+          image="${ECR_REGISTRY}/${REPOSITORY_NAME}/${component}:${IMAGE_TAG}"
+          echo "Building $image"
+          docker build --pull \
+            --label org.opencontainers.image.revision="${CODEBUILD_RESOLVED_SOURCE_VERSION:-unknown}" \
+            -t "$image" "$context"
+        done
+
+  post_build:
+    commands:
+      # ---- Stage: Tag and push images (only if the build succeeded) ----
+      - |
+        if [ "$CODEBUILD_BUILD_SUCCEEDING" = "1" ]; then
+          for component in $COMPONENT_LIST; do
+            image="${ECR_REGISTRY}/${REPOSITORY_NAME}/${component}:${IMAGE_TAG}"
+            docker push "$image"
+            echo "Pushed $image"
+          done
+          echo "All application and database images were built and pushed with tag $IMAGE_TAG."
+        else
+          echo "Build failed; skipping push. Review the logs, IAM policy and Dockerfiles."
+        fi
+      # ---- Cleanup local images (equivalent of the Jenkins 'always' block) ----
+      - |
+        for component in $COMPONENT_LIST; do
+          docker image rm "${ECR_REGISTRY}/${REPOSITORY_NAME}/${component}:${IMAGE_TAG}" > /dev/null 2>&1 || true
+        done
+
+# ---------------------------------------------------------------------------
+# CodeBuild service role needs at least:
+#   sts:GetCallerIdentity (always allowed)
+#   ecr:GetAuthorizationToken, ecr:DescribeRegistry
+#   ecr:DescribeRepositories, ecr:CreateRepository
+#   ecr:BatchCheckLayerAvailability, ecr:InitiateLayerUpload, ecr:UploadLayerPart,
+#   ecr:CompleteLayerUpload, ecr:PutImage
+#   plus ecr:BatchGetImage / ecr:GetDownloadUrlForLayer if you pull from your own ECR.
+# ---------------------------------------------------------------------------
