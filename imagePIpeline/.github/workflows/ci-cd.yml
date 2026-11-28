@@ -1,0 +1,157 @@
+name: CI-CD Build and Push to ECR
+
+# Runs on a self-hosted Amazon Linux runner (2023 or 2) with Docker, Git and AWS CLI installed.
+# See the setup commands in the reply / README for preparing the runner.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      repository_name:
+        description: "ECR repository prefix; one repository is created per component."
+        required: false
+        default: "potshop"
+      aws_region:
+        description: "AWS region containing the ECR repositories."
+        required: false
+        default: "ap-southeast-2"
+
+# Equivalent of Jenkins disableConcurrentBuilds()
+concurrency:
+  group: ecr-image-pipeline
+  cancel-in-progress: false
+
+env:
+  REPOSITORY_NAME: ${{ inputs.repository_name || 'potshop' }}
+  AWS_REGION: ${{ inputs.aws_region || 'ap-southeast-2' }}
+  IMAGE_TAG: ${{ github.run_number }}
+
+jobs:
+  # ---- Validate inputs, check AWS connectivity, create ECR repos ----
+  prepare:
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: Validate inputs
+        shell: bash
+        run: |
+          if ! [[ "$REPOSITORY_NAME" =~ ^[a-z0-9]+([._/-][a-z0-9]+)*$ ]]; then
+            echo "REPOSITORY_NAME must contain only lowercase letters, digits, dots, underscores, hyphens, or path separators."; exit 1
+          fi
+          if ! [[ "$AWS_REGION" =~ ^[a-z0-9-]+$ ]]; then
+            echo "AWS_REGION contains unsupported characters."; exit 1
+          fi
+          echo "Region: $AWS_REGION"
+          echo "Image tag: $IMAGE_TAG"
+
+      - name: Pull Git code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: AWS caller identity / connectivity
+        shell: bash
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          if ! [[ "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]]; then
+            echo "AWS caller identity did not return a 12-digit account ID. Verify the AWS secrets."; exit 1
+          fi
+          echo "Connected to AWS account $ACCOUNT_ID"
+          aws ecr describe-registry --region "$AWS_REGION" > /dev/null
+
+      - name: Create ECR repositories if missing
+        shell: bash
+        run: |
+          for component in user product order gateway frontend mysql; do
+            repo="${REPOSITORY_NAME}/${component}"
+            if aws ecr describe-repositories --repository-names "$repo" --region "$AWS_REGION" > /dev/null 2>&1; then
+              echo "ECR repository $repo already exists."
+            else
+              echo "Creating ECR repository $repo..."
+              aws ecr create-repository --repository-name "$repo" \
+                --image-scanning-configuration scanOnPush=true \
+                --region "$AWS_REGION" > /dev/null
+            fi
+          done
+
+  # ---- Build and push every component image in parallel ----
+  build-and-push:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - component: user
+            context: shopstack/services/user
+          - component: product
+            context: shopstack/services/product
+          - component: order
+            context: shopstack/services/order
+          - component: gateway
+            context: shopstack/services/gateway
+          - component: frontend
+            context: shopstack/frontend
+          - component: mysql
+            context: shopstack/db
+    steps:
+      - name: Pull Git code
+        uses: actions/checkout@v4
+
+      - name: Check Dockerfile exists
+        shell: bash
+        run: |
+          if [ ! -f "${{ matrix.context }}/Dockerfile" ]; then
+            echo "Missing Dockerfile for ${{ matrix.component }}: ${{ matrix.context }}/Dockerfile"; exit 1
+          fi
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build image
+        shell: bash
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+        run: |
+          IMAGE="${ECR_REGISTRY}/${REPOSITORY_NAME}/${{ matrix.component }}:${IMAGE_TAG}"
+          docker build --pull \
+            --label org.opencontainers.image.revision="${GITHUB_SHA}" \
+            -t "$IMAGE" "${{ matrix.context }}"
+
+      - name: Push image
+        shell: bash
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+        run: |
+          IMAGE="${ECR_REGISTRY}/${REPOSITORY_NAME}/${{ matrix.component }}:${IMAGE_TAG}"
+          docker push "$IMAGE"
+          echo "Pushed $IMAGE"
+
+      # Self-hosted runners keep their disk between runs, so remove the local image
+      # (equivalent of the Jenkins 'always' cleanup block).
+      - name: Cleanup local image
+        if: always()
+        shell: bash
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+        run: |
+          docker image rm "${ECR_REGISTRY}/${REPOSITORY_NAME}/${{ matrix.component }}:${IMAGE_TAG}" > /dev/null 2>&1 || true
+
+  summary:
+    needs: build-and-push
+    runs-on: [self-hosted, linux]
+    steps:
+      - run: echo "All application and database images were built and pushed with tag ${IMAGE_TAG}."
