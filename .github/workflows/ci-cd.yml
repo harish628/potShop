@@ -33,7 +33,7 @@ env:
 jobs:
   # ---- Validate inputs, check AWS connectivity, create ECR repos ----
   prepare:
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     steps:
       - name: Validate inputs and tools
         shell: bash
@@ -90,7 +90,7 @@ jobs:
   # ---- Build and push every component image in parallel ----
   build-and-push:
     needs: prepare
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: true
       matrix:
@@ -164,7 +164,7 @@ jobs:
 
   summary:
     needs: build-and-push
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     steps:
       - name: Print successful release tag
         shell: bash
