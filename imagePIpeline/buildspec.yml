@@ -16,14 +16,18 @@ env:
 
 phases:
   install:
+    on-failure: ABORT
     commands:
+      - set -Eeuo pipefail
       - echo "Checking tools..."
       - docker --version
       - aws --version
 
   pre_build:
+    on-failure: ABORT
     commands:
       # ---- Stage: Validate inputs ----
+      - set -Eeuo pipefail
       - |
         if ! [[ "$REPOSITORY_NAME" =~ ^[a-z0-9]+([._/-][a-z0-9]+)*$ ]]; then
           echo "REPOSITORY_NAME must contain only lowercase letters, digits, dots, underscores, hyphens, or path separators."; exit 1
@@ -31,18 +35,30 @@ phases:
         if ! [[ "$AWS_REGION" =~ ^[a-z0-9-]+$ ]]; then
           echo "AWS_REGION contains unsupported characters."; exit 1
         fi
+        if [[ -z "${CODEBUILD_BUILD_NUMBER:-}" ]]; then
+          echo "CODEBUILD_BUILD_NUMBER is unavailable."; exit 1
+        fi
       - export AWS_DEFAULT_REGION="$AWS_REGION"
       - export IMAGE_TAG="$CODEBUILD_BUILD_NUMBER"
       - echo "Region $AWS_REGION | Components $COMPONENT_LIST | Image tag $IMAGE_TAG"
 
       # ---- Stage: AWS caller identity / connectivity ----
-      - export AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+      - export AWS_ACCOUNT_ID="$(aws sts get-caller-identity --region "$AWS_REGION" --query Account --output text)"
       - |
         if ! [[ "$AWS_ACCOUNT_ID" =~ ^[0-9]{12}$ ]]; then
           echo "AWS caller identity did not return a 12-digit account ID."; exit 1
         fi
       - export ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
       - echo "Connected to AWS account $AWS_ACCOUNT_ID, registry $ECR_REGISTRY"
+
+      # ---- Reject components outside the known build matrix ----
+      - |
+        for component in $COMPONENT_LIST; do
+          case "$component" in
+            user|product|order|gateway|frontend|mysql) ;; 
+            *) echo "Unknown component: $component"; exit 1 ;; 
+          esac
+        done
 
       # ---- Stage: ECR connectivity and login ----
       - aws ecr describe-registry --region "$AWS_REGION" > /dev/null
@@ -63,7 +79,13 @@ phases:
         done
 
   build:
+    on-failure: ABORT
     commands:
+      - set -Eeuo pipefail
+      - export AWS_DEFAULT_REGION="$AWS_REGION"
+      - export IMAGE_TAG="$CODEBUILD_BUILD_NUMBER"
+      - export AWS_ACCOUNT_ID="$(aws sts get-caller-identity --region "$AWS_REGION" --query Account --output text)"
+      - export ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
       # ---- Stage: Build all project images ----
       - |
         for component in $COMPONENT_LIST; do
@@ -90,9 +112,14 @@ phases:
 
   post_build:
     commands:
-      # ---- Stage: Tag and push images (only if the build succeeded) ----
+      - set -Eeuo pipefail
+      - export AWS_DEFAULT_REGION="$AWS_REGION"
+      - export IMAGE_TAG="$CODEBUILD_BUILD_NUMBER"
+      - export AWS_ACCOUNT_ID="$(aws sts get-caller-identity --region "$AWS_REGION" --query Account --output text)"
+      - export ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+      # ---- Stage: Push build-number images (only if the build succeeded) ----
       - |
-        if [ "$CODEBUILD_BUILD_SUCCEEDING" = "1" ]; then
+        if [[ "${CODEBUILD_BUILD_SUCCEEDING:-0}" == "1" ]]; then
           for component in $COMPONENT_LIST; do
             image="${ECR_REGISTRY}/${REPOSITORY_NAME}/${component}:${IMAGE_TAG}"
             docker push "$image"
