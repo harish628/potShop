@@ -2,6 +2,7 @@ name: CI-CD Build and Push to ECR
 
 # Runs on a self-hosted Amazon Linux runner (2023 or 2) with Docker, Git and AWS CLI installed.
 # See the setup commands in the reply / README for preparing the runner.
+#re-run
 
 on:
   push:
