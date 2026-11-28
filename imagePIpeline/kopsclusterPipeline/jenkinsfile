@@ -1,0 +1,247 @@
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        timeout(time: 60, unit: 'MINUTES')
+    }
+
+    parameters {
+        string(
+            name: 'CLUSTER_NAME',
+            defaultValue: 'demo.k8s.local',
+            description: 'Cluster name. Use <name>.k8s.local for gossip DNS (no Route53 needed), or a DNS name such as dev.example.com if you have a hosted zone.'
+        )
+        string(
+            name: 'KOPS_STATE_BUCKET',
+            defaultValue: '',
+            description: 'S3 bucket NAME for the kops state store (no s3:// prefix). Created automatically if it does not exist.'
+        )
+        string(
+            name: 'AWS_REGION',
+            defaultValue: 'ap-southeast-2',
+            description: 'AWS region where the cluster is created.'
+        )
+        choice(
+            name: 'ACTION',
+            choices: ['create', 'delete'],
+            description: 'create = build the cluster, delete = destroy the cluster.'
+        )
+    }
+
+    environment {
+        AWS_DEFAULT_REGION = "${params.AWS_REGION}"
+        KOPS_STATE_STORE   = "s3://${params.KOPS_STATE_BUCKET}"
+        KUBECONFIG         = "${env.WORKSPACE}/.kube/config"
+        PATH               = "${env.WORKSPACE}/bin:${env.PATH}"
+
+        // 1 control plane + 1 worker node
+        CONTROL_PLANE_COUNT = '1'
+        NODE_COUNT          = '1'
+        CONTROL_PLANE_SIZE  = 't3.medium'
+        NODE_SIZE           = 't3.medium'
+    }
+
+    stages {
+        stage('Validate inputs') {
+            steps {
+                script {
+                    if (!(params.CLUSTER_NAME ==~ /[a-z0-9]([a-z0-9.-]*[a-z0-9])?/)) {
+                        error('CLUSTER_NAME must be lowercase letters, digits, dots or hyphens (e.g. demo.k8s.local).')
+                    }
+                    if (!(params.KOPS_STATE_BUCKET ==~ /[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/)) {
+                        error('KOPS_STATE_BUCKET must be a valid S3 bucket name (3-63 chars, lowercase letters, digits, dots, hyphens).')
+                    }
+                    if (!(params.AWS_REGION ==~ /[a-z]{2}-[a-z]+-\d/)) {
+                        error('AWS_REGION is not a valid region name (e.g. ap-southeast-2).')
+                    }
+                    echo "Action       : ${params.ACTION}"
+                    echo "Cluster name : ${params.CLUSTER_NAME}"
+                    echo "State store  : s3://${params.KOPS_STATE_BUCKET}"
+                    echo "Region       : ${params.AWS_REGION}"
+                }
+            }
+        }
+
+        stage('Install kops and kubectl') {
+            steps {
+                sh '''#!/bin/bash
+                    set -euo pipefail
+                    mkdir -p "$WORKSPACE/bin" "$WORKSPACE/.kube"
+
+                    command -v aws >/dev/null || { echo "AWS CLI is not installed on this agent."; exit 1; }
+
+                    case "$(uname -m)" in
+                        x86_64)  ARCH=amd64 ;;
+                        aarch64) ARCH=arm64 ;;
+                        *) echo "Unsupported architecture $(uname -m)"; exit 1 ;;
+                    esac
+
+                    if ! command -v kops >/dev/null; then
+                        echo "Installing kops..."
+                        curl -fsSL -o "$WORKSPACE/bin/kops" \
+                            "https://github.com/kubernetes/kops/releases/latest/download/kops-linux-${ARCH}"
+                        chmod +x "$WORKSPACE/bin/kops"
+                    fi
+
+                    if ! command -v kubectl >/dev/null; then
+                        echo "Installing kubectl..."
+                        KVER=$(curl -fsSL https://dl.k8s.io/release/stable.txt)
+                        curl -fsSL -o "$WORKSPACE/bin/kubectl" \
+                            "https://dl.k8s.io/release/${KVER}/bin/linux/${ARCH}/kubectl"
+                        chmod +x "$WORKSPACE/bin/kubectl"
+                    fi
+
+                    kops version
+                    kubectl version --client
+                '''
+            }
+        }
+
+        stage('Verify AWS access') {
+            steps {
+                withCredentials([[$class: 'AmazonWebServicesCredentialsBinding',
+                                  credentialsId: 'awsiamharish']]) {
+                    sh '''#!/bin/bash
+                        set -euo pipefail
+                        ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+                        if ! [[ "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]]; then
+                            echo "Could not get a valid AWS account ID. Check the awsiamharish credential."; exit 1
+                        fi
+                        echo "Connected to AWS account $ACCOUNT_ID"
+                    '''
+                }
+            }
+        }
+
+        stage('Create S3 state store if missing') {
+            when { expression { params.ACTION == 'create' } }
+            steps {
+                withCredentials([[$class: 'AmazonWebServicesCredentialsBinding',
+                                  credentialsId: 'awsiamharish']]) {
+                    sh '''#!/bin/bash
+                        set -euo pipefail
+                        BUCKET="$KOPS_STATE_BUCKET"
+
+                        if aws s3api head-bucket --bucket "$BUCKET" 2>/dev/null; then
+                            echo "S3 bucket $BUCKET already exists."
+                        else
+                            echo "Creating S3 bucket $BUCKET in $AWS_REGION..."
+                            if [ "$AWS_REGION" = "us-east-1" ]; then
+                                aws s3api create-bucket --bucket "$BUCKET" --region "$AWS_REGION"
+                            else
+                                aws s3api create-bucket --bucket "$BUCKET" --region "$AWS_REGION" \
+                                    --create-bucket-configuration LocationConstraint="$AWS_REGION"
+                            fi
+                        fi
+
+                        aws s3api put-bucket-versioning --bucket "$BUCKET" \
+                            --versioning-configuration Status=Enabled
+                        aws s3api put-bucket-encryption --bucket "$BUCKET" \
+                            --server-side-encryption-configuration \
+                            '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+                        aws s3api put-public-access-block --bucket "$BUCKET" \
+                            --public-access-block-configuration \
+                            BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+                    '''
+                }
+            }
+        }
+
+        stage('Create cluster configuration') {
+            when { expression { params.ACTION == 'create' } }
+            steps {
+                withCredentials([[$class: 'AmazonWebServicesCredentialsBinding',
+                                  credentialsId: 'awsiamharish']]) {
+                    sh '''#!/bin/bash
+                        set -euo pipefail
+
+                        if kops get cluster --name "$CLUSTER_NAME" >/dev/null 2>&1; then
+                            echo "Cluster $CLUSTER_NAME already exists in the state store; skipping create."
+                            exit 0
+                        fi
+
+                        # SSH key for node access (kept in the Jenkins workspace)
+                        mkdir -p "$WORKSPACE/.ssh"
+                        if [ ! -f "$WORKSPACE/.ssh/kops_id_rsa" ]; then
+                            ssh-keygen -t rsa -b 4096 -N "" -f "$WORKSPACE/.ssh/kops_id_rsa" -q
+                        fi
+
+                        # First available AZ in the region
+                        ZONE=$(aws ec2 describe-availability-zones --region "$AWS_REGION" \
+                                 --filters Name=state,Values=available \
+                                 --query 'AvailabilityZones[0].ZoneName' --output text)
+                        echo "Using availability zone $ZONE"
+
+                        kops create cluster \
+                            --name "$CLUSTER_NAME" \
+                            --cloud aws \
+                            --zones "$ZONE" \
+                            --control-plane-count "$CONTROL_PLANE_COUNT" \
+                            --control-plane-size "$CONTROL_PLANE_SIZE" \
+                            --control-plane-zones "$ZONE" \
+                            --node-count "$NODE_COUNT" \
+                            --node-size "$NODE_SIZE" \
+                            --ssh-public-key "$WORKSPACE/.ssh/kops_id_rsa.pub"
+                    '''
+                }
+            }
+        }
+
+        stage('Apply cluster (build AWS resources)') {
+            when { expression { params.ACTION == 'create' } }
+            steps {
+                withCredentials([[$class: 'AmazonWebServicesCredentialsBinding',
+                                  credentialsId: 'awsiamharish']]) {
+                    sh '''#!/bin/bash
+                        set -euo pipefail
+                        kops update cluster --name "$CLUSTER_NAME" --yes --admin
+                    '''
+                }
+            }
+        }
+
+        stage('Validate cluster') {
+            when { expression { params.ACTION == 'create' } }
+            steps {
+                withCredentials([[$class: 'AmazonWebServicesCredentialsBinding',
+                                  credentialsId: 'awsiamharish']]) {
+                    sh '''#!/bin/bash
+                        set -euo pipefail
+                        kops validate cluster --name "$CLUSTER_NAME" --wait 20m
+                        kubectl get nodes -o wide
+                    '''
+                }
+            }
+        }
+
+        stage('Delete cluster') {
+            when { expression { params.ACTION == 'delete' } }
+            steps {
+                withCredentials([[$class: 'AmazonWebServicesCredentialsBinding',
+                                  credentialsId: 'awsiamharish']]) {
+                    sh '''#!/bin/bash
+                        set -euo pipefail
+                        kops delete cluster --name "$CLUSTER_NAME" --yes
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            script {
+                if (params.ACTION == 'create') {
+                    echo "Cluster ${params.CLUSTER_NAME} is ready (1 control plane + 1 node). Kubeconfig: ${env.KUBECONFIG}"
+                } else {
+                    echo "Cluster ${params.CLUSTER_NAME} was deleted."
+                }
+            }
+        }
+        failure {
+            echo 'kops pipeline failed; check the stage logs, IAM permissions, and the S3 state store name.'
+        }
+    }
+}
