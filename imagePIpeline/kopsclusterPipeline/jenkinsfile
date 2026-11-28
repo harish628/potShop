@@ -16,7 +16,7 @@ pipeline {
         string(
             name: 'KOPS_STATE_BUCKET',
             defaultValue: '',
-            description: 'S3 bucket NAME for the kops state store (no s3:// prefix). Created automatically if it does not exist.'
+            description: 'S3 bucket NAME for the kops state store (no s3:// prefix). Created on "create" and removed on "delete" if this pipeline created it.'
         )
         string(
             name: 'AWS_REGION',
@@ -24,9 +24,14 @@ pipeline {
             description: 'AWS region where the cluster is created.'
         )
         choice(
+            name: 'NODE_COUNT',
+            choices: ['1', '2', '3', '4', '5'],
+            description: 'Number of worker nodes (a single control plane node is always created). Used on "create" only.'
+        )
+        choice(
             name: 'ACTION',
             choices: ['create', 'delete'],
-            description: 'create = build the cluster, delete = destroy the cluster.'
+            description: 'create = build the cluster, delete = destroy the cluster and the S3 state bucket created by this pipeline.'
         )
     }
 
@@ -36,11 +41,13 @@ pipeline {
         KUBECONFIG         = "${env.WORKSPACE}/.kube/config"
         PATH               = "${env.WORKSPACE}/bin:${env.PATH}"
 
-        // 1 control plane + 1 worker node
+        // Always 1 control plane. Worker count comes from the NODE_COUNT parameter.
         CONTROL_PLANE_COUNT = '1'
-        NODE_COUNT          = '1'
-        CONTROL_PLANE_SIZE  = 't3.medium'
-        NODE_SIZE           = 't3.medium'
+        CONTROL_PLANE_SIZE  = 'c7i-flex.large'
+        NODE_SIZE           = 'c7i-flex.large'
+
+        // Tag used to mark buckets created by this pipeline (so delete only removes those)
+        BUCKET_OWNER_TAG    = 'jenkins-kops-pipeline'
     }
 
     stages {
@@ -56,10 +63,16 @@ pipeline {
                     if (!(params.AWS_REGION ==~ /[a-z]{2}-[a-z]+-\d/)) {
                         error('AWS_REGION is not a valid region name (e.g. ap-southeast-2).')
                     }
+                    if (!(params.NODE_COUNT ==~ /[1-9]\d*/)) {
+                        error('NODE_COUNT must be a positive whole number.')
+                    }
                     echo "Action       : ${params.ACTION}"
                     echo "Cluster name : ${params.CLUSTER_NAME}"
                     echo "State store  : s3://${params.KOPS_STATE_BUCKET}"
                     echo "Region       : ${params.AWS_REGION}"
+                    if (params.ACTION == 'create') {
+                        echo "Topology     : 1 control plane + ${params.NODE_COUNT} worker node(s)"
+                    }
                 }
             }
         }
@@ -115,6 +128,9 @@ pipeline {
             }
         }
 
+        // ------------------------------------------------------------------
+        // CREATE
+        // ------------------------------------------------------------------
         stage('Create S3 state store if missing') {
             when { expression { params.ACTION == 'create' } }
             steps {
@@ -125,7 +141,7 @@ pipeline {
                         BUCKET="$KOPS_STATE_BUCKET"
 
                         if aws s3api head-bucket --bucket "$BUCKET" 2>/dev/null; then
-                            echo "S3 bucket $BUCKET already exists."
+                            echo "S3 bucket $BUCKET already exists; it will NOT be tagged as pipeline-owned."
                         else
                             echo "Creating S3 bucket $BUCKET in $AWS_REGION..."
                             if [ "$AWS_REGION" = "us-east-1" ]; then
@@ -134,6 +150,9 @@ pipeline {
                                 aws s3api create-bucket --bucket "$BUCKET" --region "$AWS_REGION" \
                                     --create-bucket-configuration LocationConstraint="$AWS_REGION"
                             fi
+                            # Mark this bucket as created by the pipeline so "delete" can remove it later
+                            aws s3api put-bucket-tagging --bucket "$BUCKET" \
+                                --tagging "TagSet=[{Key=CreatedBy,Value=${BUCKET_OWNER_TAG}}]"
                         fi
 
                         aws s3api put-bucket-versioning --bucket "$BUCKET" \
@@ -159,6 +178,7 @@ pipeline {
 
                         if kops get cluster --name "$CLUSTER_NAME" >/dev/null 2>&1; then
                             echo "Cluster $CLUSTER_NAME already exists in the state store; skipping create."
+                            echo "NOTE: NODE_COUNT is only applied to new clusters."
                             exit 0
                         fi
 
@@ -173,6 +193,7 @@ pipeline {
                                  --filters Name=state,Values=available \
                                  --query 'AvailabilityZones[0].ZoneName' --output text)
                         echo "Using availability zone $ZONE"
+                        echo "Creating 1 control plane + $NODE_COUNT worker node(s)"
 
                         kops create cluster \
                             --name "$CLUSTER_NAME" \
@@ -216,6 +237,9 @@ pipeline {
             }
         }
 
+        // ------------------------------------------------------------------
+        // DELETE
+        // ------------------------------------------------------------------
         stage('Delete cluster') {
             when { expression { params.ACTION == 'delete' } }
             steps {
@@ -223,7 +247,64 @@ pipeline {
                                   credentialsId: 'awsiamharish']]) {
                     sh '''#!/bin/bash
                         set -euo pipefail
-                        kops delete cluster --name "$CLUSTER_NAME" --yes
+
+                        if ! aws s3api head-bucket --bucket "$KOPS_STATE_BUCKET" 2>/dev/null; then
+                            echo "State bucket $KOPS_STATE_BUCKET does not exist; nothing to delete."
+                            exit 0
+                        fi
+
+                        if kops get cluster --name "$CLUSTER_NAME" >/dev/null 2>&1; then
+                            kops delete cluster --name "$CLUSTER_NAME" --yes
+                        else
+                            echo "Cluster $CLUSTER_NAME not found in the state store; skipping cluster delete."
+                        fi
+                    '''
+                }
+            }
+        }
+
+        stage('Delete S3 state store') {
+            when { expression { params.ACTION == 'delete' } }
+            steps {
+                withCredentials([[$class: 'AmazonWebServicesCredentialsBinding',
+                                  credentialsId: 'awsiamharish']]) {
+                    sh '''#!/bin/bash
+                        set -euo pipefail
+                        BUCKET="$KOPS_STATE_BUCKET"
+
+                        if ! aws s3api head-bucket --bucket "$BUCKET" 2>/dev/null; then
+                            echo "Bucket $BUCKET does not exist; nothing to remove."
+                            exit 0
+                        fi
+
+                        # Only remove a bucket that this pipeline created
+                        OWNER=$(aws s3api get-bucket-tagging --bucket "$BUCKET" \
+                                  --query "TagSet[?Key=='CreatedBy'].Value" --output text 2>/dev/null || true)
+                        if [ "$OWNER" != "$BUCKET_OWNER_TAG" ]; then
+                            echo "Bucket $BUCKET was not created by this pipeline (no CreatedBy=$BUCKET_OWNER_TAG tag); leaving it in place."
+                            exit 0
+                        fi
+
+                        # Do not remove the bucket if other clusters still use it
+                        REMAINING=$(kops get clusters -o name 2>/dev/null | grep -c . || true)
+                        if [ "$REMAINING" -gt 0 ]; then
+                            echo "Other clusters still exist in $BUCKET; leaving the bucket in place."
+                            exit 0
+                        fi
+
+                        echo "Emptying versioned bucket $BUCKET..."
+                        while : ; do
+                            KEYS=$(aws s3api list-object-versions --bucket "$BUCKET" --max-items 1000 \
+                                     --query '{Objects: [Versions,DeleteMarkers][][].{Key:Key,VersionId:VersionId}}' \
+                                     --output json)
+                            COUNT=$(echo "$KEYS" | grep -c '"Key"' || true)
+                            [ "$COUNT" -eq 0 ] && break
+                            aws s3api delete-objects --bucket "$BUCKET" --delete "$KEYS" >/dev/null
+                        done
+
+                        echo "Deleting bucket $BUCKET..."
+                        aws s3api delete-bucket --bucket "$BUCKET" --region "$AWS_REGION"
+                        echo "Bucket $BUCKET deleted."
                     '''
                 }
             }
@@ -234,9 +315,9 @@ pipeline {
         success {
             script {
                 if (params.ACTION == 'create') {
-                    echo "Cluster ${params.CLUSTER_NAME} is ready (1 control plane + 1 node). Kubeconfig: ${env.KUBECONFIG}"
+                    echo "Cluster ${params.CLUSTER_NAME} is ready (1 control plane + ${params.NODE_COUNT} node(s)). Kubeconfig: ${env.KUBECONFIG}"
                 } else {
-                    echo "Cluster ${params.CLUSTER_NAME} was deleted."
+                    echo "Cluster ${params.CLUSTER_NAME} was deleted and the pipeline-created state bucket was removed."
                 }
             }
         }
