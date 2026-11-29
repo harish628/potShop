@@ -1,6 +1,10 @@
 pipeline {
     agent any
 
+    environment {
+        K8S_DIR = 'shopstack/k8s'
+    }
+
     parameters {
         choice(name: 'ENVIRONMENT', choices: ['dev', 'staging', 'prod'], description: 'Which environment to deploy')
         string(name: 'IMAGE_TAG', defaultValue: 'latest', description: 'Image tag already pushed to ECR')
@@ -9,7 +13,7 @@ pipeline {
     stages {
         stage('Set image tag in kustomize') {
             steps {
-                dir("overlays/${params.ENVIRONMENT}") {
+                dir("${env.K8S_DIR}/overlays/${params.ENVIRONMENT}") {
                     sh """
                         for svc in frontend gateway user product order mysql; do
                             kustomize edit set image 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/\$svc=531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/\$svc:${params.IMAGE_TAG}
@@ -21,7 +25,7 @@ pipeline {
 
         stage('Deploy') {
             steps {
-                sh "kubectl apply -k overlays/${params.ENVIRONMENT}"
+                sh "kubectl apply -k ${env.K8S_DIR}/overlays/${params.ENVIRONMENT}"
             }
         }
 
