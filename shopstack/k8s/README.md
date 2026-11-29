@@ -4,10 +4,10 @@
 | Service  | Port | Type        |
 |----------|------|-------------|
 | frontend | 80   | Deployment  |
-| gateway  | 8080 | Deployment  |
-| user     | 8081 | Deployment  |
-| product  | 8082 | Deployment  |
-| order    | 8083 | Deployment  |
+| gateway  | 8000 | Deployment  |
+| user     | 8000 | Deployment  |
+| product  | 8000 | Deployment  |
+| order    | 8000 | Deployment  |
 | mysql    | 3306 | StatefulSet |
 
 Routing: `/` -> frontend, `/api` -> gateway -> user/product/order -> mysql.
@@ -19,7 +19,7 @@ Routing: `/` -> frontend, `/api` -> gateway -> user/product/order -> mysql.
    - EKS: attach AmazonEC2ContainerRegistryReadOnly to the node role (or use IRSA).
    - Other clusters: create an imagePullSecret from `aws ecr get-login-password` (expires every 12h).
 4. Env var names in `base/configmap.yaml` are guesses; align them with what your apps read.
-5. ECR tags are mutable: push unique tags (git SHA / semver) and set them in `overlays/*/kustomization.yaml`.
+5. Push immutable build-number tags and pass the Jenkins build number to the deployment pipeline.
 
 ## Deploy
 ```

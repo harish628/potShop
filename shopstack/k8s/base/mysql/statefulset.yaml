@@ -19,7 +19,7 @@ spec:
     spec:
       containers:
         - name: mysql
-          image: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/mysql:latest
+          image: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/mysql:build-tag
           ports:
             - containerPort: 3306
           envFrom:

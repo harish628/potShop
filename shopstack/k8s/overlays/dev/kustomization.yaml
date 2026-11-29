@@ -12,14 +12,14 @@ patches:
         value: 3
 images:
   - name: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/frontend
-    newTag: latest
+    newTag: build-tag
   - name: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/gateway
-    newTag: latest
+    newTag: build-tag
   - name: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/user
-    newTag: latest
+    newTag: build-tag
   - name: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/product
-    newTag: latest
+    newTag: build-tag
   - name: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/order
-    newTag: latest
+    newTag: build-tag
   - name: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/mysql
-    newTag: latest
+    newTag: build-tag

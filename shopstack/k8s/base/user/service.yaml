@@ -10,5 +10,5 @@ spec:
   selector:
     app: user
   ports:
-    - port: 8081
-      targetPort: 8081
+    - port: 8000
+      targetPort: 8000

@@ -3,10 +3,6 @@ kind: ConfigMap
 metadata:
   name: potshop-config
 data:
-  DB_HOST: mysql
-  DB_PORT: "3306"
-  DB_NAME: potshop
-  USER_SERVICE_URL: http://user:8081
-  PRODUCT_SERVICE_URL: http://product:8082
-  ORDER_SERVICE_URL: http://order:8083
-  GATEWAY_URL: http://gateway:8080
+  USER_URL: http://user:8000
+  PRODUCT_URL: http://product:8000
+  ORDER_URL: http://order:8000

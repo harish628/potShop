@@ -18,32 +18,31 @@ spec:
     spec:
       containers:
         - name: product
-          image: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/product:latest
+          image: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/product:build-tag
           imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 8082
-          envFrom:
-            - configMapRef:
-                name: potshop-config
+            - containerPort: 8000
           env:
-            - name: DB_USER
+            - name: ADMIN_KEY
               valueFrom:
                 secretKeyRef:
                   name: potshop-secrets
-                  key: DB_USER
-            - name: DB_PASSWORD
+                  key: admin-key
+            - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
                   name: potshop-secrets
-                  key: DB_PASSWORD
+                  key: products-db-url
           readinessProbe:
-            tcpSocket:
-              port: 8082
+            httpGet:
+              path: /health
+              port: 8000
             initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
-            tcpSocket:
-              port: 8082
+            httpGet:
+              path: /health
+              port: 8000
             initialDelaySeconds: 30
             periodSeconds: 20
           resources:

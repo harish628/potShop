@@ -18,21 +18,23 @@ spec:
     spec:
       containers:
         - name: gateway
-          image: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/gateway:latest
+          image: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/gateway:build-tag
           imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 8080
+            - containerPort: 8000
           envFrom:
             - configMapRef:
                 name: potshop-config
           readinessProbe:
-            tcpSocket:
-              port: 8080
+            httpGet:
+              path: /health
+              port: 8000
             initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
-            tcpSocket:
-              port: 8080
+            httpGet:
+              path: /health
+              port: 8000
             initialDelaySeconds: 30
             periodSeconds: 20
           resources:

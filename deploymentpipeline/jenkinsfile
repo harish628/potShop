@@ -7,10 +7,23 @@ pipeline {
 
     parameters {
         choice(name: 'ENVIRONMENT', choices: ['dev', 'staging', 'prod'], description: 'Which environment to deploy')
-        string(name: 'IMAGE_TAG', defaultValue: 'latest', description: 'Image tag already pushed to ECR')
+        string(name: 'IMAGE_TAG', defaultValue: '', description: 'Jenkins build number already pushed to ECR')
     }
 
     stages {
+        stage('Validate deployment inputs') {
+            steps {
+                script {
+                    if (!params.IMAGE_TAG) {
+                        error('IMAGE_TAG is required. Use the Jenkins build number that was pushed to ECR.')
+                    }
+                    if (!(params.IMAGE_TAG ==~ /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/)) {
+                        error('IMAGE_TAG contains unsupported characters.')
+                    }
+                }
+            }
+        }
+
         stage('Set image tag in kustomize') {
             steps {
                 dir("${env.K8S_DIR}/overlays/${params.ENVIRONMENT}") {
