@@ -3,12 +3,9 @@ kind: Ingress
 metadata:
   name: potshop-ingress
 spec:
-  # For EKS with AWS Load Balancer Controller, change to: ingressClassName: alb
-  # and replace the nginx annotations with alb.ingress.kubernetes.io/* ones.
   ingressClassName: nginx
   rules:
-    - host: potshop.example.com
-      http:
+    - http:
         paths:
           - path: /api
             pathType: Prefix
