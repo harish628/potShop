@@ -1,0 +1,69 @@
+name: Deploy Potshop to Kubernetes
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Which environment to deploy
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+        default: dev
+      image_tag:
+        description: Image tag already pushed to ECR (Jenkins build number)
+        type: string
+        required: true
+
+env:
+  K8S_DIR: shopstack/k8s
+  ECR_REGISTRY: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Optional: lets you add required reviewers for "prod" in repo Settings > Environments
+    environment: ${{ inputs.environment }}
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      IMAGE_TAG: ${{ inputs.image_tag }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Validate deployment inputs
+        run: |
+          if ! [[ "$IMAGE_TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]; then
+            echo "IMAGE_TAG is missing or contains unsupported characters."
+            exit 1
+          fi
+
+      - name: Set up kubeconfig
+        env:
+          KUBE_CONFIG_DATA: ${{ secrets.KUBE_CONFIG_DATA }}
+        run: |
+          mkdir -p "$HOME/.kube"
+          echo "$KUBE_CONFIG_DATA" | base64 -d > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+          kubectl get nodes
+
+      - name: Set image tag in kustomize
+        working-directory: ${{ env.K8S_DIR }}/overlays/${{ inputs.environment }}
+        run: |
+          for svc in frontend gateway user product order mysql; do
+            kustomize edit set image \
+              "$ECR_REGISTRY/$svc=$ECR_REGISTRY/$svc:$IMAGE_TAG"
+          done
+
+      - name: Deploy
+        run: kubectl apply -k "$K8S_DIR/overlays/$ENVIRONMENT"
+
+      - name: Verify rollout
+        run: |
+          kubectl -n potshop rollout status statefulset/mysql --timeout=180s
+          for d in user product order gateway frontend; do
+            kubectl -n potshop rollout status deployment/$d --timeout=180s
+          done
+          kubectl -n potshop get pods
