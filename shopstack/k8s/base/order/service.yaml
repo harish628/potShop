@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: order
+  labels:
+    app: order
+    part-of: potshop
+spec:
+  type: ClusterIP
+  selector:
+    app: order
+  ports:
+    - port: 8083
+      targetPort: 8083

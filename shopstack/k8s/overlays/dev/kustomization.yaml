@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: potshop
+resources:
+  - ../../base
+patches:
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 3
+images:
+  - name: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/frontend
+    newTag: latest
+  - name: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/gateway
+    newTag: latest
+  - name: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/user
+    newTag: latest
+  - name: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/product
+    newTag: latest
+  - name: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/order
+    newTag: latest
+  - name: 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/mysql
+    newTag: latest

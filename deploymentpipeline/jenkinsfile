@@ -1,0 +1,34 @@
+pipeline {
+    agent any
+
+    parameters {
+        choice(name: 'ENVIRONMENT', choices: ['dev', 'staging', 'prod'], description: 'Which environment to deploy')
+        string(name: 'IMAGE_TAG', defaultValue: 'latest', description: 'Image tag already pushed to ECR')
+    }
+
+    stages {
+        stage('Set image tag in kustomize') {
+            steps {
+                dir("overlays/${params.ENVIRONMENT}") {
+                    sh """
+                        for svc in frontend gateway user product order mysql; do
+                            kustomize edit set image 531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/\$svc=531210885990.dkr.ecr.ap-southeast-2.amazonaws.com/potshop/\$svc:${params.IMAGE_TAG}
+                        done
+                    """
+                }
+            }
+        }
+
+        stage('Deploy') {
+            steps {
+                sh "kubectl apply -k overlays/${params.ENVIRONMENT}"
+            }
+        }
+
+        stage('Verify') {
+            steps {
+                sh "kubectl -n potshop get pods"
+            }
+        }
+    }
+}
