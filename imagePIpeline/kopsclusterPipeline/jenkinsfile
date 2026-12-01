@@ -38,7 +38,7 @@ pipeline {
     environment {
         AWS_DEFAULT_REGION = "${params.AWS_REGION}"
         KOPS_STATE_STORE   = "s3://${params.KOPS_STATE_BUCKET}"
-        KUBECONFIG         = "${env.WORKSPACE}/.kube/config"
+        KUBECONFIG         = "${env.JENKINS_HOME}/.kube/${params.CLUSTER_NAME}.config"
         PATH               = "${env.WORKSPACE}/bin:${env.PATH}"
 
         // Always 1 control plane. Worker count comes from the NODE_COUNT parameter.
@@ -81,7 +81,7 @@ pipeline {
             steps {
                 sh '''#!/bin/bash
                     set -euo pipefail
-                    mkdir -p "$WORKSPACE/bin" "$WORKSPACE/.kube"
+                    mkdir -p "$WORKSPACE/bin" "$(dirname "$KUBECONFIG")"
 
                     command -v aws >/dev/null || { echo "AWS CLI is not installed on this agent."; exit 1; }
 
@@ -131,6 +131,20 @@ pipeline {
         // ------------------------------------------------------------------
         // CREATE
         // ------------------------------------------------------------------
+        stage('Remove stale kubeconfig before create') {
+            when { expression { params.ACTION == 'create' } }
+            steps {
+                sh '''#!/bin/bash
+                    set -euo pipefail
+                    mkdir -p "$(dirname "$KUBECONFIG")"
+                    if [ -f "$KUBECONFIG" ]; then
+                        echo "Removing stale kubeconfig for $CLUSTER_NAME"
+                        rm -f "$KUBECONFIG"
+                    fi
+                '''
+            }
+        }
+
         stage('Create S3 state store if missing') {
             when { expression { params.ACTION == 'create' } }
             steps {
@@ -317,6 +331,11 @@ pipeline {
                 if (params.ACTION == 'create') {
                     echo "Cluster ${params.CLUSTER_NAME} is ready (1 control plane + ${params.NODE_COUNT} node(s)). Kubeconfig: ${env.KUBECONFIG}"
                 } else {
+                    sh '''#!/bin/bash
+                        set -euo pipefail
+                        rm -f "$KUBECONFIG"
+                        echo "Removed kubeconfig for $CLUSTER_NAME"
+                    '''
                     echo "Cluster ${params.CLUSTER_NAME} was deleted and the pipeline-created state bucket was removed."
                 }
             }

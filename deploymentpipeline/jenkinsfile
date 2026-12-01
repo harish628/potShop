@@ -7,7 +7,12 @@ pipeline {
 
     parameters {
         choice(name: 'ENVIRONMENT', choices: ['dev', 'staging', 'prod'], description: 'Which environment to deploy')
+        string(name: 'CLUSTER_NAME', defaultValue: 'demo.k8s.local', description: 'kOps cluster name to deploy to')
         string(name: 'IMAGE_TAG', defaultValue: '', description: 'Jenkins build number already pushed to ECR')
+    }
+
+    environment {
+        KUBECONFIG = "${env.JENKINS_HOME}/.kube/${params.CLUSTER_NAME}.config"
     }
 
     stages {
@@ -20,7 +25,25 @@ pipeline {
                     if (!(params.IMAGE_TAG ==~ /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/)) {
                         error('IMAGE_TAG contains unsupported characters.')
                     }
+                    if (!(params.CLUSTER_NAME ==~ /[a-z0-9]([a-z0-9.-]*[a-z0-9])?/)) {
+                        error('CLUSTER_NAME must use lowercase letters, digits, dots, and hyphens.')
+                    }
                 }
+            }
+        }
+
+        stage('Verify kubeconfig and cluster context') {
+            steps {
+                sh '''#!/bin/bash
+                    set -euo pipefail
+                    if [ ! -s "$KUBECONFIG" ]; then
+                        echo "No kubeconfig found at $KUBECONFIG. Create the cluster first."
+                        exit 1
+                    fi
+                    kubectl config get-contexts "$CLUSTER_NAME" -o name | grep -Fx "$CLUSTER_NAME" >/dev/null
+                    kubectl config use-context "$CLUSTER_NAME"
+                    kubectl cluster-info
+                '''
             }
         }
 
