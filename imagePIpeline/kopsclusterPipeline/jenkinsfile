@@ -277,6 +277,18 @@ pipeline {
             }
         }
 
+        stage('Remove kubeconfig after delete') {
+            when { expression { params.ACTION == 'delete' } }
+            steps {
+                sh '''#!/bin/bash
+                    set -euo pipefail
+                    rm -rf "$WORKSPACE/.kube"
+                    rm -f "$KUBECONFIG"
+                    echo "Removed workspace kubeconfig directory and shared kubeconfig for $CLUSTER_NAME"
+                '''
+            }
+        }
+
         stage('Delete S3 state store') {
             when { expression { params.ACTION == 'delete' } }
             steps {
@@ -331,11 +343,6 @@ pipeline {
                 if (params.ACTION == 'create') {
                     echo "Cluster ${params.CLUSTER_NAME} is ready (1 control plane + ${params.NODE_COUNT} node(s)). Kubeconfig: ${env.KUBECONFIG}"
                 } else {
-                    sh '''#!/bin/bash
-                        set -euo pipefail
-                        rm -f "$KUBECONFIG"
-                        echo "Removed kubeconfig for $CLUSTER_NAME"
-                    '''
                     echo "Cluster ${params.CLUSTER_NAME} was deleted and the pipeline-created state bucket was removed."
                 }
             }
