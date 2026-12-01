@@ -245,6 +245,10 @@ pipeline {
                     sh '''#!/bin/bash
                         set -euo pipefail
                         kops validate cluster --name "$CLUSTER_NAME" --wait 20m
+                        mkdir -p "$(dirname "$KUBECONFIG")"
+                        kops export kubecfg "$CLUSTER_NAME" --admin --kubeconfig "$KUBECONFIG"
+                        chmod 600 "$KUBECONFIG"
+                        test -s "$KUBECONFIG"
                         kubectl get nodes -o wide
                     '''
                 }
